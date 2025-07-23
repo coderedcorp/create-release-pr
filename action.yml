@@ -1,0 +1,73 @@
+name: Create Release PR
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Release branch (merge into)'
+        required: true
+        default: 'staging'
+      source:
+        description: 'Source branch (merge from)'
+        required: true
+        default: 'main'
+jobs:
+  create-pr:
+    runs-on: ubuntu-latest
+    permissions: write-all
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v3
+
+      - name: Set branch names
+        run: |
+          if [ "${{ github.event.inputs.target }}" == "staging" ]; then
+            echo "SOURCE_BRANCH=develop" >> $GITHUB_ENV
+          else
+            echo "SOURCE_BRANCH=staging" >> $GITHUB_ENV
+          fi
+
+      - name: Fetch branches
+        run: |
+          git fetch origin ${{ github.event.inputs.target }} ${{ env.SOURCE_BRANCH }}
+
+      - name: Extract linked issues and PRs
+        id: linked
+        run: |
+          COMMIT_MESSAGES=$(git log origin/${{ github.event.inputs.target }}..origin/${{ env.SOURCE_BRANCH }} --pretty=format:"%s")
+          LINKED=$(echo "$COMMIT_MESSAGES" | grep -Eo '#[0-9]+' | sort | uniq)
+          echo $LINKED
+          # echo 'var<<EOF' >> $GITHUB_OUTPUT
+          echo -e "linked_items=${LINKED}" >> $GITHUB_OUTPUT
+          # echo 'EOF' >> $GITHUB_OUTPUT
+
+      - name: Create Pull Request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Allow to continue running on error (i.e. if `gh pr view`
+          # does not find a matching PR).
+          set +e
+          DESCRIPTION=""
+          ISSUE_LIST="Linked issues:"
+          REF_LIST="All linked refs:"
+          if [ -z "${{ steps.linked.outputs.linked_items }}" ]; then
+            echo "No linked issues or PRs found."
+            DESCRIPTION="No linked issues or PRs found."
+          else
+            for REF in "${{ steps.linked.outputs.linked_items }}"; do
+              REF_LIST="${REF_LIST}\n* ${REF}"
+              # Lookup REF as a pull request, and extract any related items.
+              ISSUES=$(gh pr view $REF | grep -Eo '#[0-9]+' | sort | uniq)
+              for ISSUE in ${ISSUES}; do
+                ISSUE_LIST="${ISSUE_LIST}\n* ${ISSUE}"
+              done
+            done
+            DESCRIPTION="${ISSUE_LIST}\n\n${REF_LIST}"
+          fi
+
+          gh pr create \
+          --base "${{ github.event.inputs.target }}" \
+          --head "${{ env.SOURCE_BRANCH }}" \
+          --title "Release ${{ github.event.inputs.target }}" \
+          --body "$(echo -e ${DESCRIPTION})"
